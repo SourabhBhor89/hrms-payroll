@@ -18,6 +18,7 @@ public class DatabaseTestController {
     private final RoleRepository roleRepository;
 
     @GetMapping("/roles")
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
     public List<RoleResponse> getRoles() {
 
         return roleRepository.findAll()

@@ -23,10 +23,11 @@ spring:
       cache-null-values: false
 
   datasource:
-    url: ${DB_URL}
-    databse: postgres
-    username: postgres
-    password: ${DB_PASSWORD}
+    # Credentials and endpoints must be supplied by the deployment environment.
+    # The local defaults only target a developer-owned local PostgreSQL instance.
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/hrms}
+    username: ${DB_USERNAME:hrms}
+    password: ${DB_PASSWORD:hrms}
     driver-class-name: org.postgresql.Driver
     hikari:
       maximum-pool-size: 15
@@ -39,9 +40,8 @@ spring:
     enabled: true
     locations: classpath:db/migration
     baseline-on-migrate: true
-    clean-disabled: false
-    clean-on-validation-error: true
-    ignore-migration-patterns: "*:*"
+    # Never allow an application start to erase or silently skip schema history.
+    clean-disabled: true
 
   jpa:
     hibernate:
@@ -55,8 +55,8 @@ spring:
   mail:
     host: smtp.gmail.com
     port: 587
-    username: ${MAIL_USERNAME}  
-    password: ${MAIL_PASSWORD}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
     properties:
       mail:
         smtp:
@@ -84,21 +84,22 @@ springdoc:
 
 security:
   jwt:
-    secret: ${JWT_SECRET}
+    # A 256-bit-or-longer Base64 secret is required at deployment time.
+    secret: ${JWT_SECRET:}
     access-token-expiration: ${ACCESS_TOKEN_EXPIRATION:15m}
     refresh-token-idle-timeout: ${REFRESH_TOKEN_IDLE_TIMEOUT:30m}
     activity-update-interval: ${ACTIVITY_UPDATE_INTERVAL:5m}
-    cookie-secure: ${COOKIE_SECURE:false}
+    cookie-secure: ${COOKIE_SECURE:true}
     cookie-same-site: ${COOKIE_SAME_SITE:Lax}
 
 app:
   admin:
-    email: ${ADMIN_EMAIL}
-    password: ${ADMIN_PASSWORD}
+    email: ${ADMIN_EMAIL:}
+    password: ${ADMIN_PASSWORD:}
   geofence:
     enabled: ${GEOFENCE_ENABLED:true}
-    office-latitude: ${GEOFENCE_OFFICE_LATITUDE}
-    office-longitude: ${GEOFENCE_OFFICE_LONGITUDE}
+    office-latitude: ${GEOFENCE_OFFICE_LATITUDE:22.7528376043815}
+    office-longitude: ${GEOFENCE_OFFICE_LONGITUDE:75.86748476315944}
     allowed-radius-meters: ${GEOFENCE_ALLOWED_RADIUS_METERS:50}
 
 google:

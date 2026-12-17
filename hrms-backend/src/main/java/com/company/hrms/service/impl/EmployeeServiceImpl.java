@@ -29,6 +29,8 @@ import com.company.hrms.repository.RoleRepository;
 import com.company.hrms.repository.UserRepository;
 import com.company.hrms.service.EmployeeService;
 import com.company.hrms.service.Mail_Service.Mail_Sender_Service;
+import com.company.hrms.service.SessionHelperService;
+import java.time.LocalDateTime;
 
 import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.JoinType;
@@ -44,6 +46,7 @@ public class EmployeeServiceImpl implements EmployeeService {
     private final RoleRepository roleRepository;
     private final PasswordEncoder passwordEncoder;
     private final Mail_Sender_Service mailSenderService; // Inject the Mail_Sender_Service
+    private final SessionHelperService sessionHelperService;
 
     @Override
     @Transactional(readOnly = true)
@@ -301,6 +304,11 @@ public class EmployeeServiceImpl implements EmployeeService {
         Employee employee = employeeRepository.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("Employee not found with ID: " + id));
         employee.setActive(false);
+        if (employee.getUser() != null) {
+            employee.getUser().setActive(false);
+            userRepository.save(employee.getUser());
+            sessionHelperService.revokeAllUserSessions(employee.getUser().getId(), LocalDateTime.now());
+        }
         employeeRepository.save(employee);
     }
 

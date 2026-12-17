@@ -59,8 +59,6 @@ public class LeaveController {
         boolean isAdminOrHr = authentication != null && authentication.getAuthorities().stream()
                 .anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN") || a.getAuthority().equals("ADMIN") ||
                         a.getAuthority().equals("ROLE_HR") || a.getAuthority().equals("HR") ||
-                        a.getAuthority().equals("ROLE_MANAGER") || a.getAuthority().equals("MANAGER") ||
-                        a.getAuthority().equals("ROLE_COORDINATOR") || a.getAuthority().equals("COORDINATOR") ||
                         a.getAuthority().equals("LEAVE_APPROVE") ||
                         a.getAuthority().equals("LEAVE_VIEW_ALL"));
 
