@@ -153,33 +153,7 @@ public class AttendanceServiceImpl implements AttendanceService {
     }
 
     private Employee getOrCreateEmployee(User user) {
-        Optional<Employee> existing = employeeRepository.findByUserId(user.getId());
-        if (existing.isPresent()) {
-            return existing.get();
-        }
-
-        Employee newEmp = new Employee();
-        newEmp.setUser(user);
-        String email = user.getEmail();
-        String prefix = email.split("@")[0];
-        String namePart = prefix.replace(".", " ");
-        String[] parts = namePart.split(" ");
-        String firstName = parts[0].substring(0, 1).toUpperCase() + (parts[0].length() > 1 ? parts[0].substring(1) : "");
-        String lastName = parts.length > 1 ? (parts[1].substring(0, 1).toUpperCase() + (parts[1].length() > 1 ? parts[1].substring(1) : "")) : "Staff";
-
-        newEmp.setFirstName(firstName);
-        newEmp.setLastName(lastName);
-
-        String code = "EMP-" + String.format("%03d", user.getId());
-        if (employeeRepository.existsByEmployeeCode(code)) {
-            code = "EMP-U" + user.getId() + "-" + (System.currentTimeMillis() % 10000);
-        }
-        newEmp.setEmployeeCode(code);
-        newEmp.setDepartment("Engineering");
-        newEmp.setDesignation("Software Engineer");
-        newEmp.setJoiningDate(LocalDate.now());
-        newEmp.setActive(true);
-        newEmp.setCreatedBy(user.getEmail());
-        return employeeRepository.save(newEmp);
+        return employeeRepository.findByUserId(user.getId())
+                .orElseThrow(() -> new IllegalStateException("Employee profile is not set up. Please contact HR/Admin."));
     }
 }

@@ -44,6 +44,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.company.hrms.dto.request.AttendancePunchRequest;
 import com.company.hrms.service.AttendanceService;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.server.ResponseStatusException;
 
 @Slf4j
 @RestController
@@ -74,8 +75,7 @@ public class AttendanceController {
     ) {
         try {
             String email = authentication.getName();
-            User user = userRepository.findByEmail(email)
-                    .orElseGet(() -> userRepository.findByEmailAndActiveTrue(email).orElse(null));
+            User user = userRepository.findByEmailAndActiveTrue(email).orElse(null);
 
             LocalDate now = LocalDate.now();
             int y = year != null ? year : now.getYear();
@@ -94,7 +94,7 @@ public class AttendanceController {
             Pageable pageable = PageRequest.of(page, size, sort);
 
             List<Attendance> records;
-            if (employeeId != null) {
+            if (employeeId != null && isAdminOrHr) {
                 records = attendanceRepository.findByEmployeeIdAndDateBetween(employeeId, start, end, pageable).getContent();
             } else if (isAdminOrHr) {
                 records = attendanceRepository.findByDateBetween(start, end, pageable).getContent();
@@ -102,7 +102,7 @@ public class AttendanceController {
                 Employee emp = getOrCreateEmployee(user);
                 records = attendanceRepository.findByEmployeeIdAndDateBetween(emp.getId(), start, end, pageable).getContent();
             } else {
-                records = attendanceRepository.findByDateBetween(start, end, pageable).getContent();
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Active user account not found");
             }
 
             List<Long> attIds = records.stream().map(Attendance::getId).filter(java.util.Objects::nonNull).collect(Collectors.toList());
@@ -140,7 +140,10 @@ public class AttendanceController {
             return ResponseEntity.ok(dtos);
         } catch (Exception e) {
             log.error("Error in getAttendance", e);
-            return ResponseEntity.ok(Collections.emptyList());
+            if (e instanceof ResponseStatusException responseStatusException) {
+                throw responseStatusException;
+            }
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Unable to retrieve attendance records");
         }
     }
 
@@ -150,8 +153,7 @@ public class AttendanceController {
     public ResponseEntity<Map<String, Object>> getTodayAttendance(Authentication authentication) {
         try {
             String email = authentication.getName();
-            User user = userRepository.findByEmail(email)
-                    .orElseGet(() -> userRepository.findByEmailAndActiveTrue(email).orElse(null));
+            User user = userRepository.findByEmailAndActiveTrue(email).orElse(null);
 
             if (user == null) {
                 return ResponseEntity.ok(Map.of("hasRecord", false));
@@ -195,7 +197,7 @@ public class AttendanceController {
             ));
         } catch (Exception e) {
             log.error("Error in getTodayAttendance", e);
-            return ResponseEntity.ok(Map.of("hasRecord", false));
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Unable to retrieve today's attendance");
         }
     }
 
@@ -220,33 +222,7 @@ public class AttendanceController {
     }
 
     private Employee getOrCreateEmployee(User user) {
-        Optional<Employee> existing = employeeRepository.findByUserId(user.getId());
-        if (existing.isPresent()) {
-            return existing.get();
-        }
-
-        Employee newEmp = new Employee();
-        newEmp.setUser(user);
-        String email = user.getEmail();
-        String prefix = email.split("@")[0];
-        String namePart = prefix.replace(".", " ");
-        String[] parts = namePart.split(" ");
-        String firstName = parts[0].substring(0, 1).toUpperCase() + (parts[0].length() > 1 ? parts[0].substring(1) : "");
-        String lastName = parts.length > 1 ? (parts[1].substring(0, 1).toUpperCase() + (parts[1].length() > 1 ? parts[1].substring(1) : "")) : "Staff";
-
-        newEmp.setFirstName(firstName);
-        newEmp.setLastName(lastName);
-
-        String code = "EMP-" + String.format("%03d", user.getId());
-        if (employeeRepository.existsByEmployeeCode(code)) {
-            code = "EMP-U" + user.getId() + "-" + (System.currentTimeMillis() % 10000);
-        }
-        newEmp.setEmployeeCode(code);
-        newEmp.setDepartment("Engineering");
-        newEmp.setDesignation("Software Engineer");
-        newEmp.setJoiningDate(LocalDate.now());
-        newEmp.setActive(true);
-        newEmp.setCreatedBy(user.getEmail());
-        return employeeRepository.save(newEmp);
+        return employeeRepository.findByUserId(user.getId())
+                .orElseThrow(() -> new IllegalStateException("Employee profile is not set up. Please contact HR/Admin."));
     }
 }

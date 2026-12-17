@@ -10,6 +10,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 
 import com.company.hrms.repository.PermissionRepository;
 import java.util.HashSet;
@@ -43,7 +44,8 @@ public class DataInitializer implements CommandLineRunner {
                         )
                 );
 
-        if (!userRepository.existsByEmail(adminEmail)) {
+        if (StringUtils.hasText(adminEmail) && StringUtils.hasText(adminPassword)
+                && !userRepository.existsByEmail(adminEmail)) {
 
             User admin = new User();
 
@@ -61,32 +63,6 @@ public class DataInitializer implements CommandLineRunner {
                             + adminEmail
             );
         }
-
-        roleRepository.findByName(RoleName.HR).ifPresent(hrRole -> {
-            String hrEmail = "hr@hrms.local";
-            if (!userRepository.existsByEmail(hrEmail)) {
-                User hr = new User();
-                hr.setEmail(hrEmail);
-                hr.setPassword(passwordEncoder.encode("Hr@12345"));
-                hr.setRole(hrRole);
-                hr.setActive(true);
-                userRepository.save(hr);
-                System.out.println("Default HRMS HR user created: " + hrEmail);
-            }
-        });
-
-        roleRepository.findByName(RoleName.EMPLOYEE).ifPresent(employeeRole -> {
-            String empEmail = "employee@hrms.local";
-            if (!userRepository.existsByEmail(empEmail)) {
-                User emp = new User();
-                emp.setEmail(empEmail);
-                emp.setPassword(passwordEncoder.encode("Employee@12345"));
-                emp.setRole(employeeRole);
-                emp.setActive(true);
-                userRepository.save(emp);
-                System.out.println("Default HRMS employee user created: " + empEmail);
-            }
-        });
 
         if (roleRepository.findByName(RoleName.MANAGER).isEmpty()) {
             Role r = new Role();

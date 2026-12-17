@@ -201,6 +201,28 @@ public class AttendanceRegularizationServiceImpl implements AttendanceRegulariza
     public AttendanceRegularizationDto getRegularizationById(Long id, String userEmail) {
         AttendanceRegularization reg = regularizationRepository.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("Regularization request not found with ID: " + id));
+
+        User callerUser = userRepository.findByEmail(userEmail)
+                .orElseThrow(() -> new IllegalArgumentException("User not found: " + userEmail));
+        Employee callerEmployee = getOrCreateEmployee(callerUser);
+
+        org.springframework.security.core.Authentication auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        boolean isAdminOrHr = auth != null && auth.getAuthorities().stream().anyMatch(a ->
+                a.getAuthority().equals("ATTENDANCE_REGULARIZATION_VIEW_ALL") ||
+                a.getAuthority().equals("ATTENDANCE_REGULARIZATION_APPROVE") ||
+                a.getAuthority().equals("ATTENDANCE_UPDATE") ||
+                a.getAuthority().equals("ROLE_ADMIN") ||
+                a.getAuthority().equals("ADMIN") ||
+                a.getAuthority().equals("ROLE_HR") ||
+                a.getAuthority().equals("HR") ||
+                a.getAuthority().equals("ROLE_MANAGER") ||
+                a.getAuthority().equals("MANAGER")
+        );
+
+        if (!reg.getEmployee().getId().equals(callerEmployee.getId()) && !isAdminOrHr) {
+            throw new org.springframework.security.access.AccessDeniedException("You are not authorized to view this request.");
+        }
+
         return mapToDto(reg);
     }
 
@@ -209,6 +231,14 @@ public class AttendanceRegularizationServiceImpl implements AttendanceRegulariza
     public AttendanceRegularizationDto cancelRegularization(Long id, String userEmail) {
         AttendanceRegularization reg = regularizationRepository.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("Regularization request not found with ID: " + id));
+
+        User callerUser = userRepository.findByEmail(userEmail)
+                .orElseThrow(() -> new IllegalArgumentException("User not found: " + userEmail));
+        Employee callerEmployee = getOrCreateEmployee(callerUser);
+
+        if (!reg.getEmployee().getId().equals(callerEmployee.getId())) {
+            throw new org.springframework.security.access.AccessDeniedException("You are not authorized to cancel this request.");
+        }
 
         if (reg.getStatus() != RegularizationStatus.PENDING) {
             throw new IllegalStateException("Only PENDING requests can be cancelled.");
@@ -265,6 +295,14 @@ public class AttendanceRegularizationServiceImpl implements AttendanceRegulariza
     public AttendanceRegularizationDto approveRegularization(Long id, String reviewerEmail, ReviewRegularizationRequest request) {
         AttendanceRegularization reg = regularizationRepository.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("Regularization request not found with ID: " + id));
+
+        User reviewerUser = userRepository.findByEmail(reviewerEmail)
+                .orElseThrow(() -> new IllegalArgumentException("Reviewer not found: " + reviewerEmail));
+        Employee reviewerEmployee = getOrCreateEmployee(reviewerUser);
+
+        if (reg.getEmployee().getId().equals(reviewerEmployee.getId())) {
+            throw new IllegalArgumentException("Self-approval is not allowed for attendance regularizations.");
+        }
 
         if (reg.getStatus() != RegularizationStatus.PENDING) {
             throw new IllegalStateException("Request is not in PENDING state.");
@@ -359,29 +397,7 @@ public class AttendanceRegularizationServiceImpl implements AttendanceRegulariza
     }
 
     private Employee getOrCreateEmployee(User user) {
-        return employeeRepository.findByUserId(user.getId()).orElseGet(() -> {
-            Employee newEmp = new Employee();
-            newEmp.setUser(user);
-            String prefix = user.getEmail().split("@")[0];
-            String namePart = prefix.replace(".", " ");
-            String[] parts = namePart.split(" ");
-            String firstName = parts[0].substring(0, 1).toUpperCase() + (parts[0].length() > 1 ? parts[0].substring(1) : "");
-            String lastName = parts.length > 1 ? (parts[1].substring(0, 1).toUpperCase() + (parts[1].length() > 1 ? parts[1].substring(1) : "")) : "Staff";
-
-            newEmp.setFirstName(firstName);
-            newEmp.setLastName(lastName);
-
-            String code = "EMP-" + String.format("%03d", user.getId());
-            if (employeeRepository.existsByEmployeeCode(code)) {
-                code = "EMP-U" + user.getId() + "-" + (System.currentTimeMillis() % 10000);
-            }
-            newEmp.setEmployeeCode(code);
-            newEmp.setDepartment("Engineering");
-            newEmp.setDesignation("Software Engineer");
-            newEmp.setJoiningDate(LocalDate.now());
-            newEmp.setActive(true);
-            newEmp.setCreatedBy(user.getEmail());
-            return employeeRepository.save(newEmp);
-        });
+        return employeeRepository.findByUserId(user.getId())
+                .orElseThrow(() -> new IllegalStateException("Employee profile is not set up. Please contact HR/Admin."));
     }
 }

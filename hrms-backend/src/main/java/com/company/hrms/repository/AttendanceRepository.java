@@ -22,4 +22,7 @@ public interface AttendanceRepository extends JpaRepository<Attendance, Long> {
     Page<Attendance> findByDateBetween(LocalDate startDate, LocalDate endDate, Pageable pageable);
 
     Page<Attendance> findByEmployeeIdAndDateBetween(Long employeeId, LocalDate startDate, LocalDate endDate, Pageable pageable);
+
+    @org.springframework.data.jpa.repository.Query("SELECT COUNT(DISTINCT a.employee.id) FROM Attendance a WHERE a.date = :date AND a.clockIn IS NOT NULL AND a.status != com.company.hrms.entity.AttendanceStatus.WFH AND a.status != com.company.hrms.entity.AttendanceStatus.LEAVE")
+    long countPresentEmployeesByDate(@org.springframework.data.repository.query.Param("date") LocalDate date);
 }

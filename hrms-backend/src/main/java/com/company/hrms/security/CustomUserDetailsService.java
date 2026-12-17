@@ -26,10 +26,8 @@ public class CustomUserDetailsService implements UserDetailsService {
     public UserDetails loadUserByUsername(String username)
             throws UsernameNotFoundException {
 
-        User user = userRepository
-                .findByEmail(username)
-                .orElseGet(() -> userRepository.findByEmailAndActiveTrue(username)
-                        .orElseThrow(() -> new UsernameNotFoundException("User not found: " + username)));
+        User user = userRepository.findByEmailAndActiveTrue(username)
+                .orElseThrow(() -> new UsernameNotFoundException("Active user not found: " + username));
 
         Set<String> permissions = permissionService.getPermissionsForUser(user);
 

@@ -9,6 +9,7 @@ import com.company.hrms.repository.EmployeeRepository;
 import com.company.hrms.repository.UserRepository;
 import com.company.hrms.repository.UserSessionRepository;
 import com.company.hrms.security.JwtService;
+import com.company.hrms.service.SessionHelperService;
 import com.company.hrms.service.AuthService;
 import com.company.hrms.service.PermissionService;
 import jakarta.servlet.http.Cookie;
@@ -45,6 +46,7 @@ public class AuthServiceImpl implements AuthService {
     private final JwtService jwtService;
     private final PermissionService permissionService;
     private final JwtProperties jwtProperties;
+    private final SessionHelperService sessionHelperService;
 
     @Override
     @Transactional
@@ -150,7 +152,7 @@ public class AuthServiceImpl implements AuthService {
         // Check if session was revoked or expired
         if (session.getRevokedAt() != null || session.getExpiresAt().isBefore(now)) {
             // Potential token reuse / replay attack attempt: revoke all active sessions for this user for security
-            userSessionRepository.revokeAllUserSessions(session.getUser().getId(), now);
+            sessionHelperService.revokeAllUserSessions(session.getUser().getId(), now);
             clearRefreshTokenCookie(response);
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Session expired or revoked. Please log in again.");
         }
@@ -206,7 +208,6 @@ public class AuthServiceImpl implements AuthService {
 
         return LoginResponse.builder()
                 .accessToken(accessToken)
-                .refreshToken(newRawRefreshToken)
                 .expiresIn(expiresInSeconds)
                 .user(LoginResponse.UserSummary.builder()
                         .id(user.getId())

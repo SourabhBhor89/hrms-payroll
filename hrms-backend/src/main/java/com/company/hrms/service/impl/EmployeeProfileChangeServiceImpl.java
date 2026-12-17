@@ -70,6 +70,10 @@ public class EmployeeProfileChangeServiceImpl implements EmployeeProfileChangeSe
         EmployeeProfileChangeRequest request = requestRepository.findById(requestId)
                 .orElseThrow(() -> new IllegalArgumentException("Profile change request not found with ID: " + requestId));
 
+        if (request.getEmployee().getId().equals(approverId)) {
+            throw new IllegalArgumentException("Self-approval is not allowed for profile change requests.");
+        }
+
         if (request.getStatus() != EmployeeProfileChangeRequest.ProfileChangeStatus.PENDING) {
             throw new IllegalStateException("Only pending requests can be approved");
         }
@@ -149,6 +153,33 @@ public class EmployeeProfileChangeServiceImpl implements EmployeeProfileChangeSe
     public ProfileChangeRequestResponse getProfileChangeRequestById(Long requestId) {
         EmployeeProfileChangeRequest request = requestRepository.findById(requestId)
                 .orElseThrow(() -> new IllegalArgumentException("Profile change request not found with ID: " + requestId));
+
+        org.springframework.security.core.Authentication auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated()) {
+            throw new org.springframework.security.access.AccessDeniedException("User is not authenticated");
+        }
+
+        com.company.hrms.security.CustomUserDetails userDetails = (com.company.hrms.security.CustomUserDetails) auth.getPrincipal();
+        Long userId = userDetails.getUserId();
+
+        Employee caller = employeeRepository.findByUserId(userId)
+                .orElseThrow(() -> new IllegalArgumentException("Employee not found for user ID: " + userId));
+
+        boolean isAdminOrHr = auth.getAuthorities().stream().anyMatch(a ->
+                a.getAuthority().equals("EMPLOYEE_MANAGEMENT_VIEW") ||
+                a.getAuthority().equals("EMPLOYEE_MANAGEMENT_UPDATE") ||
+                a.getAuthority().equals("ROLE_ADMIN") ||
+                a.getAuthority().equals("ADMIN") ||
+                a.getAuthority().equals("ROLE_HR") ||
+                a.getAuthority().equals("HR") ||
+                a.getAuthority().equals("ROLE_MANAGER") ||
+                a.getAuthority().equals("MANAGER")
+        );
+
+        if (!request.getEmployee().getId().equals(caller.getId()) && !isAdminOrHr) {
+            throw new org.springframework.security.access.AccessDeniedException("You are not authorized to view this request");
+        }
+
         return ProfileChangeRequestResponse.fromEntity(request);
     }
 

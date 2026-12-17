@@ -48,6 +48,9 @@ import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.time.YearMonth;
+import java.util.Collections;
 import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -132,42 +135,43 @@ public class LeaveServiceImpl implements LeaveService {
             throw new IllegalArgumentException("Overlapping leave requests exist for the given date range");
         }
 
-        // Check leave balance (skip for unlimited leave types like WFH, LOP)
-        Integer currentYear = Year.now().getValue();
-        Integer currentMonth = java.time.LocalDate.now().getMonthValue();
-        LeaveBalance leaveBalance = leaveBalanceRepository
-                .findByEmployeeAndLeaveTypeAndYearAndMonth(employee, leaveType, currentYear, currentMonth)
-                .orElseGet(() -> createInitialLeaveBalance(employee, leaveType, currentYear, currentMonth));
+        // Calculate month-wise distribution of leave days
+        Map<YearMonth, Double> dist = mapLeaveDaysByMonth(request.getStartDate(), request.getEndDate(), totalDays);
+        if (dist.isEmpty() && totalDays > 0) {
+            dist = Collections.singletonMap(YearMonth.now(), totalDays);
+        }
 
         // Only check balance for limited leave types (defaultDaysPerYear > 0)
         if (leaveType.getDefaultDaysPerYear() > 0) {
-            // Special handling for Earned Leave: check if 2+ days are already pending
-            if (leaveType.getCode().equals("EARNED")) {
-                BigDecimal pendingDays = leaveBalance.getPendingDays();
-                if (pendingDays.compareTo(BigDecimal.valueOf(2)) >= 0) {
-                    throw new IllegalArgumentException("You already have " + pendingDays + " days of Earned Leave pending approval. Maximum 2 days can be pending at a time. Please wait for approval before applying for more.");
+            for (Map.Entry<YearMonth, Double> entry : dist.entrySet()) {
+                YearMonth ym = entry.getKey();
+                double days = entry.getValue();
+                LeaveBalance bal = leaveBalanceRepository
+                        .findByEmployeeAndLeaveTypeAndYearAndMonth(employee, leaveType, ym.getYear(), ym.getMonthValue())
+                        .orElseGet(() -> createInitialLeaveBalance(employee, leaveType, ym.getYear(), ym.getMonthValue()));
+
+                if (leaveType.getCode().equals("EARNED")) {
+                    if (bal.getPendingDays().compareTo(BigDecimal.valueOf(2)) >= 0) {
+                        throw new IllegalArgumentException("You already have " + bal.getPendingDays() + " days of Earned Leave pending approval in " + ym + ". Please wait for approval before applying for more.");
+                    }
                 }
-            }
 
-            // Calculate available balance (current balance minus pending days)
-            BigDecimal availableBalance = leaveBalance.getBalanceDays().subtract(leaveBalance.getPendingDays());
+                BigDecimal availableBalance = bal.getBalanceDays().subtract(bal.getPendingDays());
+                if (availableBalance.compareTo(BigDecimal.ZERO) < 0) {
+                    availableBalance = BigDecimal.ZERO;
+                }
 
-            // Ensure available balance is not negative
-            if (availableBalance.compareTo(BigDecimal.ZERO) < 0) {
-                availableBalance = BigDecimal.ZERO;
+                if (availableBalance.compareTo(BigDecimal.valueOf(days)) < 0) {
+                    throw new IllegalArgumentException("Insufficient leave balance in " + ym + ". Available: " +
+                            availableBalance + " days (Current: " + bal.getBalanceDays() +
+                            ", Pending: " + bal.getPendingDays() + "), Requested: " + days + " days");
+                }
             }
 
             // Special handling for Earned Leave: max 2 days per request (simplified monthly limit)
             if (leaveType.getCode().equals("EARNED") && totalDays > 2) {
-                // For Earned Leave requests > 2 days, use earned balance for 2 days, rest is LOP
                 int earnedDays = 2;
                 int lopDays = (int) (totalDays - earnedDays);
-
-                // Check if 2 days are available in earned balance
-                if (availableBalance.compareTo(BigDecimal.valueOf(earnedDays)) < 0) {
-                    throw new IllegalArgumentException("Insufficient earned leave balance. Available: " +
-                            availableBalance + " days, Required: " + earnedDays + " days for earned leave. Maximum 2 days allowed per request.");
-                }
 
                 // Get LOP (Loss of Pay) Leave type
                 LeaveType lopLeaveType = leaveTypeRepository.findByCode("LOP")
@@ -184,9 +188,16 @@ public class LeaveServiceImpl implements LeaveService {
                 earnedLeave.setStatus(Leave.LeaveStatus.PENDING);
                 earnedLeave = leaveRepository.save(earnedLeave);
 
-                // Update earned leave balance
-                leaveBalance.setPendingDays(leaveBalance.getPendingDays().add(BigDecimal.valueOf(earnedDays)));
-                leaveBalanceRepository.save(leaveBalance);
+                // Update earned leave balance month-wise
+                Map<YearMonth, Double> distEarned = mapLeaveDaysByMonth(request.getStartDate(), request.getEndDate(), earnedDays);
+                for (Map.Entry<YearMonth, Double> entry : distEarned.entrySet()) {
+                    YearMonth ym = entry.getKey();
+                    LeaveBalance bal = leaveBalanceRepository
+                            .findByEmployeeAndLeaveTypeAndYearAndMonth(employee, leaveType, ym.getYear(), ym.getMonthValue())
+                            .orElseGet(() -> createInitialLeaveBalance(employee, leaveType, ym.getYear(), ym.getMonthValue()));
+                    bal.setPendingDays(bal.getPendingDays().add(BigDecimal.valueOf(entry.getValue())));
+                    leaveBalanceRepository.save(bal);
+                }
 
                 // Create LOP Leave record for remaining days
                 Leave lopLeave = new Leave();
@@ -199,20 +210,18 @@ public class LeaveServiceImpl implements LeaveService {
                 lopLeave.setStatus(Leave.LeaveStatus.PENDING);
                 lopLeave = leaveRepository.save(lopLeave);
 
-                // Update LOP leave balance
-                LeaveBalance lopBalance = leaveBalanceRepository
-                        .findByEmployeeAndLeaveTypeAndYearAndMonth(employee, lopLeaveType, currentYear, currentMonth)
-                        .orElseGet(() -> createInitialLeaveBalance(employee, lopLeaveType, currentYear, currentMonth));
-                lopBalance.setPendingDays(lopBalance.getPendingDays().add(BigDecimal.valueOf(lopDays)));
-                leaveBalanceRepository.save(lopBalance);
+                // Update LOP leave balance month-wise
+                Map<YearMonth, Double> distLop = mapLeaveDaysByMonth(request.getStartDate(), request.getEndDate(), lopDays);
+                for (Map.Entry<YearMonth, Double> entry : distLop.entrySet()) {
+                    YearMonth ym = entry.getKey();
+                    LeaveBalance bal = leaveBalanceRepository
+                            .findByEmployeeAndLeaveTypeAndYearAndMonth(employee, lopLeaveType, ym.getYear(), ym.getMonthValue())
+                            .orElseGet(() -> createInitialLeaveBalance(employee, lopLeaveType, ym.getYear(), ym.getMonthValue()));
+                    bal.setPendingDays(bal.getPendingDays().add(BigDecimal.valueOf(entry.getValue())));
+                    leaveBalanceRepository.save(bal);
+                }
 
                 return mapToLeaveResponse(earnedLeave);
-            }
-
-            if (availableBalance.compareTo(BigDecimal.valueOf(totalDays)) < 0) {
-                throw new IllegalArgumentException("Insufficient leave balance. Available: " +
-                        availableBalance + " days (Current: " + leaveBalance.getBalanceDays() +
-                        ", Pending: " + leaveBalance.getPendingDays() + "), Requested: " + totalDays + " days");
             }
         }
 
@@ -223,18 +232,34 @@ public class LeaveServiceImpl implements LeaveService {
         leave.setEndDate(request.getEndDate());
         leave.setTotalDays(totalDays);
         leave.setReason(request.getReason());
-//        leave.setAttachmentUrl(request.getAttachmentUrl());
         leave.setStatus(Leave.LeaveStatus.PENDING);
 
-        leave = leaveRepository.save(leave);
+        Leave savedLeave = leaveRepository.save(leave);
 
         // Update pending days in balance (only for limited leave types)
         if (leaveType.getDefaultDaysPerYear() > 0) {
-            leaveBalance.setPendingDays(leaveBalance.getPendingDays().add(BigDecimal.valueOf(totalDays)));
-            leaveBalanceRepository.save(leaveBalance);
+            for (Map.Entry<YearMonth, Double> entry : dist.entrySet()) {
+                YearMonth ym = entry.getKey();
+                LeaveBalance bal = leaveBalanceRepository
+                        .findByEmployeeAndLeaveTypeAndYearAndMonth(savedLeave.getEmployee(), leaveType, ym.getYear(), ym.getMonthValue())
+                        .orElse(null);
+                if (bal == null) {
+                    bal = new LeaveBalance();
+                    bal.setEmployee(savedLeave.getEmployee());
+                    bal.setLeaveType(leaveType);
+                    bal.setYear(ym.getYear());
+                    bal.setMonth(ym.getMonthValue());
+                    bal.setTotalDays(BigDecimal.valueOf(leaveType.getDefaultDaysPerYear()));
+                    bal.setUsedDays(BigDecimal.ZERO);
+                    bal.setPendingDays(BigDecimal.ZERO);
+                    bal.setBalanceDays(BigDecimal.valueOf(leaveType.getDefaultDaysPerYear()));
+                }
+                bal.setPendingDays(bal.getPendingDays().add(BigDecimal.valueOf(entry.getValue())));
+                leaveBalanceRepository.save(bal);
+            }
         }
 
-        return mapToLeaveResponse(leave);
+        return mapToLeaveResponse(savedLeave);
     }
 
     @Override
@@ -290,7 +315,13 @@ public class LeaveServiceImpl implements LeaveService {
 
         // Get leaves for the employee (or all leaves if admin/hr)
         List<Leave> leaves = isAdminOrHr ? leaveRepository.findAll() : empLeaves;
+        
+        LocalDate startOfMonth = LocalDate.of(year, month, 1);
+        LocalDate endOfMonth = startOfMonth.plusMonths(1).minusDays(1);
+        
         List<LeaveResponse> leaveResponses = leaves.stream()
+                .filter(l -> l.getStartDate() != null && l.getEndDate() != null &&
+                        !l.getStartDate().isAfter(endOfMonth) && !l.getEndDate().isBefore(startOfMonth))
                 .map(this::mapToLeaveResponse)
                 .collect(Collectors.toList());
 
@@ -801,6 +832,10 @@ public class LeaveServiceImpl implements LeaveService {
             throw new IllegalArgumentException("Only pending leaves can be updated");
         }
 
+        LocalDate oldStartDate = leave.getStartDate();
+        LocalDate oldEndDate = leave.getEndDate();
+        double oldTotalDays = leave.getTotalDays() != null ? leave.getTotalDays() : 0.0;
+
         if (request.getLeaveTypeId() != null) {
             LeaveType leaveType = leaveTypeRepository.findById(request.getLeaveTypeId())
                     .orElseThrow(() -> new IllegalArgumentException("Leave type not found with ID: " + request.getLeaveTypeId()));
@@ -846,15 +881,6 @@ public class LeaveServiceImpl implements LeaveService {
                     throw new IllegalArgumentException("Cannot apply for leave before joining date (" + leave.getEmployee().getJoiningDate() + ")");
                 }
             }
-
-            // Validate that leave dates do not include weekends
-//            LocalDate current = newStartDate;
-//            while (!current.isAfter(newEndDate)) {
-//                if (current.getDayOfWeek().getValue() > 5) {
-//                    throw new IllegalArgumentException("Cannot apply for leave on weekends. " + current + " is a " + current.getDayOfWeek());
-//                }
-//                current = current.plusDays(1);
-//            }
         }
 
         // Recalculate totalDays if dates changed but totalDays not provided
@@ -862,6 +888,53 @@ public class LeaveServiceImpl implements LeaveService {
             leave.setTotalDays(calculateTotalDays(newStartDate, newEndDate));
         } else if (request.getTotalDays() != null) {
             leave.setTotalDays(request.getTotalDays());
+        }
+
+        double newTotalDays = leave.getTotalDays() != null ? leave.getTotalDays() : 0.0;
+
+        if (datesChanged || oldTotalDays != newTotalDays) {
+            if (leave.getLeaveType() != null && leave.getLeaveType().getDefaultDaysPerYear() > 0) {
+                // Revert old pending days month-wise
+                Map<YearMonth, Double> oldDist = mapLeaveDaysByMonth(oldStartDate, oldEndDate, oldTotalDays);
+                if (oldDist.isEmpty() && oldTotalDays > 0) {
+                    oldDist = Collections.singletonMap(YearMonth.now(), oldTotalDays);
+                }
+                for (Map.Entry<YearMonth, Double> entry : oldDist.entrySet()) {
+                    YearMonth ym = entry.getKey();
+                    LeaveBalance bal = leaveBalanceRepository
+                            .findByEmployeeAndLeaveTypeAndYearAndMonth(leave.getEmployee(), leave.getLeaveType(), ym.getYear(), ym.getMonthValue())
+                            .orElse(null);
+                    if (bal != null) {
+                        bal.setPendingDays(bal.getPendingDays().subtract(BigDecimal.valueOf(entry.getValue())));
+                        leaveBalanceRepository.save(bal);
+                    }
+                }
+
+                // Add new pending days month-wise
+                Map<YearMonth, Double> newDist = mapLeaveDaysByMonth(newStartDate, newEndDate, newTotalDays);
+                if (newDist.isEmpty() && newTotalDays > 0) {
+                    newDist = Collections.singletonMap(YearMonth.now(), newTotalDays);
+                }
+                for (Map.Entry<YearMonth, Double> entry : newDist.entrySet()) {
+                    YearMonth ym = entry.getKey();
+                    LeaveBalance bal = leaveBalanceRepository
+                            .findByEmployeeAndLeaveTypeAndYearAndMonth(leave.getEmployee(), leave.getLeaveType(), ym.getYear(), ym.getMonthValue())
+                            .orElse(null);
+                    if (bal == null) {
+                        bal = new LeaveBalance();
+                        bal.setEmployee(leave.getEmployee());
+                        bal.setLeaveType(leave.getLeaveType());
+                        bal.setYear(ym.getYear());
+                        bal.setMonth(ym.getMonthValue());
+                        bal.setTotalDays(BigDecimal.valueOf(leave.getLeaveType().getDefaultDaysPerYear()));
+                        bal.setUsedDays(BigDecimal.ZERO);
+                        bal.setPendingDays(BigDecimal.ZERO);
+                        bal.setBalanceDays(BigDecimal.valueOf(leave.getLeaveType().getDefaultDaysPerYear()));
+                    }
+                    bal.setPendingDays(bal.getPendingDays().add(BigDecimal.valueOf(entry.getValue())));
+                    leaveBalanceRepository.save(bal);
+                }
+            }
         }
 
         if (request.getReason() != null) {
@@ -872,8 +945,8 @@ public class LeaveServiceImpl implements LeaveService {
             leave.setAttachmentUrl(request.getAttachmentUrl());
         }
 
-        leave = leaveRepository.save(leave);
-        return mapToLeaveResponse(leave);
+        Leave savedLeave = leaveRepository.save(leave);
+        return mapToLeaveResponse(savedLeave);
     }
 
     @Override
@@ -891,29 +964,36 @@ public class LeaveServiceImpl implements LeaveService {
             throw new IllegalArgumentException("Cannot cancel rejected leave");
         }
 
+        Map<YearMonth, Double> dist = mapLeaveDaysByMonth(leave.getStartDate(), leave.getEndDate(), leave.getTotalDays());
+        if (dist.isEmpty() && leave.getTotalDays() != null) {
+            dist = Collections.singletonMap(YearMonth.now(), leave.getTotalDays());
+        }
+
         // If it was approved, restore used days before changing status (only for limited leave types)
         if (leave.getStatus() == Leave.LeaveStatus.APPROVED && leave.getLeaveType().getDefaultDaysPerYear() > 0) {
-            Integer currentYear = Year.now().getValue();
-            Integer currentMonth = java.time.LocalDate.now().getMonthValue();
-            LeaveBalance leaveBalance = leaveBalanceRepository
-                    .findByEmployeeAndLeaveTypeAndYearAndMonth(leave.getEmployee(), leave.getLeaveType(), currentYear, currentMonth)
-                    .orElseThrow(() -> new IllegalArgumentException("Leave balance not found"));
+            for (Map.Entry<YearMonth, Double> entry : dist.entrySet()) {
+                YearMonth ym = entry.getKey();
+                LeaveBalance bal = leaveBalanceRepository
+                        .findByEmployeeAndLeaveTypeAndYearAndMonth(leave.getEmployee(), leave.getLeaveType(), ym.getYear(), ym.getMonthValue())
+                        .orElseThrow(() -> new IllegalArgumentException("Leave balance not found"));
 
-            leaveBalance.setUsedDays(leaveBalance.getUsedDays().subtract(BigDecimal.valueOf(leave.getTotalDays())));
-            leaveBalance.setBalanceDays(leaveBalance.getBalanceDays().add(BigDecimal.valueOf(leave.getTotalDays())));
-            leaveBalanceRepository.save(leaveBalance);
+                bal.setUsedDays(bal.getUsedDays().subtract(BigDecimal.valueOf(entry.getValue())));
+                bal.setBalanceDays(bal.getBalanceDays().add(BigDecimal.valueOf(entry.getValue())));
+                leaveBalanceRepository.save(bal);
+            }
         }
 
         // If it was pending, restore pending days (only for limited leave types)
         if (leave.getStatus() == Leave.LeaveStatus.PENDING && leave.getLeaveType().getDefaultDaysPerYear() > 0) {
-            Integer currentYear = Year.now().getValue();
-            Integer currentMonth = java.time.LocalDate.now().getMonthValue();
-            LeaveBalance leaveBalance = leaveBalanceRepository
-                    .findByEmployeeAndLeaveTypeAndYearAndMonth(leave.getEmployee(), leave.getLeaveType(), currentYear, currentMonth)
-                    .orElseThrow(() -> new IllegalArgumentException("Leave balance not found"));
+            for (Map.Entry<YearMonth, Double> entry : dist.entrySet()) {
+                YearMonth ym = entry.getKey();
+                LeaveBalance bal = leaveBalanceRepository
+                        .findByEmployeeAndLeaveTypeAndYearAndMonth(leave.getEmployee(), leave.getLeaveType(), ym.getYear(), ym.getMonthValue())
+                        .orElseThrow(() -> new IllegalArgumentException("Leave balance not found"));
 
-            leaveBalance.setPendingDays(leaveBalance.getPendingDays().subtract(BigDecimal.valueOf(leave.getTotalDays())));
-            leaveBalanceRepository.save(leaveBalance);
+                bal.setPendingDays(bal.getPendingDays().subtract(BigDecimal.valueOf(entry.getValue())));
+                leaveBalanceRepository.save(bal);
+            }
         }
 
         leave.setStatus(Leave.LeaveStatus.CANCELLED);
@@ -934,24 +1014,48 @@ public class LeaveServiceImpl implements LeaveService {
         Employee approver = employeeRepository.findById(approverId)
                 .orElseThrow(() -> new IllegalArgumentException("Approver not found with ID: " + approverId));
 
-        Integer currentYear = Year.now().getValue();
-        Integer currentMonth = java.time.LocalDate.now().getMonthValue();
-        LeaveBalance leaveBalance = leaveBalanceRepository
-                .findByEmployeeAndLeaveTypeAndYearAndMonth(leave.getEmployee(), leave.getLeaveType(), currentYear, currentMonth)
-                .orElseThrow(() -> new IllegalArgumentException("Leave balance not found"));
+        Map<YearMonth, Double> dist = mapLeaveDaysByMonth(leave.getStartDate(), leave.getEndDate(), leave.getTotalDays());
+        if (dist.isEmpty() && leave.getTotalDays() != null) {
+            dist = Collections.singletonMap(YearMonth.now(), leave.getTotalDays());
+        }
 
         if (request.getApproved()) {
             leave.setStatus(Leave.LeaveStatus.APPROVED);
             leave.setApprovedBy(approver);
             leave.setApprovedAt(LocalDateTime.now());
 
-            // Update balance
+            // Update balance month-wise
             if (leave.getLeaveType().getDefaultDaysPerYear() > 0) {
-                leaveBalance.setPendingDays(leaveBalance.getPendingDays().subtract(BigDecimal.valueOf(leave.getTotalDays())));
-                leaveBalance.setUsedDays(leaveBalance.getUsedDays().add(BigDecimal.valueOf(leave.getTotalDays())));
-                leaveBalance.setBalanceDays(leaveBalance.getBalanceDays().subtract(BigDecimal.valueOf(leave.getTotalDays())));
+                for (Map.Entry<YearMonth, Double> entry : dist.entrySet()) {
+                    YearMonth ym = entry.getKey();
+                    LeaveBalance bal = leaveBalanceRepository
+                            .findByEmployeeAndLeaveTypeAndYearAndMonth(leave.getEmployee(), leave.getLeaveType(), ym.getYear(), ym.getMonthValue())
+                            .orElseThrow(() -> new IllegalArgumentException("Leave balance not found"));
+                    bal.setPendingDays(bal.getPendingDays().subtract(BigDecimal.valueOf(entry.getValue())));
+                    bal.setUsedDays(bal.getUsedDays().add(BigDecimal.valueOf(entry.getValue())));
+                    bal.setBalanceDays(bal.getBalanceDays().subtract(BigDecimal.valueOf(entry.getValue())));
+                    leaveBalanceRepository.save(bal);
+                }
             } else {
-                leaveBalance.setUsedDays((leaveBalance.getUsedDays() != null ? leaveBalance.getUsedDays() : BigDecimal.ZERO).add(BigDecimal.valueOf(leave.getTotalDays())));
+                for (Map.Entry<YearMonth, Double> entry : dist.entrySet()) {
+                    YearMonth ym = entry.getKey();
+                    LeaveBalance bal = leaveBalanceRepository
+                            .findByEmployeeAndLeaveTypeAndYearAndMonth(leave.getEmployee(), leave.getLeaveType(), ym.getYear(), ym.getMonthValue())
+                            .orElse(null);
+                    if (bal == null) {
+                        bal = new LeaveBalance();
+                        bal.setEmployee(leave.getEmployee());
+                        bal.setLeaveType(leave.getLeaveType());
+                        bal.setYear(ym.getYear());
+                        bal.setMonth(ym.getMonthValue());
+                        bal.setTotalDays(BigDecimal.valueOf(leave.getLeaveType().getDefaultDaysPerYear()));
+                        bal.setUsedDays(BigDecimal.ZERO);
+                        bal.setPendingDays(BigDecimal.ZERO);
+                        bal.setBalanceDays(BigDecimal.valueOf(leave.getLeaveType().getDefaultDaysPerYear()));
+                    }
+                    bal.setUsedDays((bal.getUsedDays() != null ? bal.getUsedDays() : BigDecimal.ZERO).add(BigDecimal.valueOf(entry.getValue())));
+                    leaveBalanceRepository.save(bal);
+                }
             }
 
             // Sync Attendance records for approved WFH or Leave date range
@@ -992,14 +1096,20 @@ public class LeaveServiceImpl implements LeaveService {
 
             // Restore pending days (only for limited leave types)
             if (leave.getLeaveType().getDefaultDaysPerYear() > 0) {
-                leaveBalance.setPendingDays(leaveBalance.getPendingDays().subtract(BigDecimal.valueOf(leave.getTotalDays())));
+                for (Map.Entry<YearMonth, Double> entry : dist.entrySet()) {
+                    YearMonth ym = entry.getKey();
+                    LeaveBalance bal = leaveBalanceRepository
+                            .findByEmployeeAndLeaveTypeAndYearAndMonth(leave.getEmployee(), leave.getLeaveType(), ym.getYear(), ym.getMonthValue())
+                            .orElseThrow(() -> new IllegalArgumentException("Leave balance not found"));
+                    bal.setPendingDays(bal.getPendingDays().subtract(BigDecimal.valueOf(entry.getValue())));
+                    leaveBalanceRepository.save(bal);
+                }
             }
         }
 
-        leaveBalanceRepository.save(leaveBalance);
-        leave = leaveRepository.save(leave);
+        Leave savedLeave = leaveRepository.save(leave);
 
-        return mapToLeaveResponse(leave);
+        return mapToLeaveResponse(savedLeave);
     }
 
     @Override
@@ -1139,7 +1249,7 @@ public class LeaveServiceImpl implements LeaveService {
     }
 
     private LeaveTypeResponse mapToLeaveTypeResponse(LeaveType leaveType) {
-        return LeaveTypeResponse.builder()
+        LeaveTypeResponse response = LeaveTypeResponse.builder()
                 .id(leaveType.getId())
                 .code(leaveType.getCode())
                 .name(leaveType.getName())
@@ -1149,10 +1259,37 @@ public class LeaveServiceImpl implements LeaveService {
                 .requiresApproval(leaveType.getRequiresApproval())
                 .active(leaveType.getActive())
                 .maxCarryForwardDays(leaveType.getMaxCarryForwardDays())
-                .eligible(true) // Default to eligible, will be overridden in getAvailableLeaveTypesForEmployee if needed
-//                .hasMonthlyLimit(leaveType.getHasMonthlyLimit())
                 .build();
+        response.setEligible(true); // Default to eligible, will be overridden in getAvailableLeaveTypesForEmployee if needed
+//        hasMonthlyLimit(leaveType.getHasMonthlyLimit())
+        return response;
     }
 
+    public Map<YearMonth, Double> mapLeaveDaysByMonth(LocalDate startDate, LocalDate endDate, double totalDays) {
+        Map<YearMonth, Integer> weekdaysMap = new HashMap<>();
+        int totalWeekdays = 0;
+        if (startDate == null || endDate == null) {
+            return new HashMap<>();
+        }
+        LocalDate current = startDate;
+        while (!current.isAfter(endDate)) {
+            if (current.getDayOfWeek().getValue() <= 5) {
+                YearMonth ym = YearMonth.from(current);
+                weekdaysMap.put(ym, weekdaysMap.getOrDefault(ym, 0) + 1);
+                totalWeekdays++;
+            }
+            current = current.plusDays(1);
+        }
 
+        Map<YearMonth, Double> distribution = new HashMap<>();
+        if (totalWeekdays == 0) {
+            return distribution;
+        }
+
+        for (Map.Entry<YearMonth, Integer> entry : weekdaysMap.entrySet()) {
+            double portion = (double) entry.getValue() / totalWeekdays;
+            distribution.put(entry.getKey(), portion * totalDays);
+        }
+        return distribution;
+    }
 }

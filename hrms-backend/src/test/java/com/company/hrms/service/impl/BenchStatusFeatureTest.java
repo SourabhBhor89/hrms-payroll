@@ -206,7 +206,7 @@ class BenchStatusFeatureTest {
         when(leaveTypeRepository.findById(100L)).thenReturn(Optional.of(wfhLeaveType));
         when(employeeRepository.findBenchStatusByEmployeeId(1L)).thenReturn(Optional.of("NO"));
         when(leaveRepository.findOverlappingLeaves(any(), any(), any(), any())).thenReturn(new java.util.ArrayList<>());
-        when(leaveBalanceRepository.findByEmployeeAndLeaveTypeAndYearAndMonth(any(), any(), anyInt(), anyInt()))
+        lenient().when(leaveBalanceRepository.findByEmployeeAndLeaveTypeAndYearAndMonth(any(), any(), anyInt(), anyInt()))
                 .thenReturn(Optional.empty());
         when(leaveRepository.save(any())).thenAnswer(i -> {
             com.company.hrms.entity.Leave l = i.getArgument(0);

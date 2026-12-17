@@ -27,7 +27,7 @@ public class HolidayController {
     }
 
     @PostMapping("/clear-cache")
-    @PreAuthorize("hasAuthority('HOLIDAY_VIEW')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'HR')")
     public ResponseEntity<List<HolidayDto>> clearCacheAndRefresh() {
         googleCalendarService.clearHolidaysCache();
         return ResponseEntity.ok(googleCalendarService.getPublicHolidays());

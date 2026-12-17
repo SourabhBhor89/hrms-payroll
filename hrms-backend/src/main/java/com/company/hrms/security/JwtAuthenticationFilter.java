@@ -1,14 +1,11 @@
 package com.company.hrms.security;
 
-import com.company.hrms.entity.User;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.GrantedAuthority;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
@@ -17,9 +14,6 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Set;
 
 @Component
 @RequiredArgsConstructor
@@ -47,47 +41,24 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
             if (username != null && SecurityContextHolder.getContext().getAuthentication() == null) {
 
-                UserDetails userDetails = null;
+                UserDetails userDetails;
                 try {
                     userDetails = userDetailsService.loadUserByUsername(username);
                 } catch (Exception e) {
-                    // Fallback if DB user lookup fails
-                    String roleStr = jwtService.extractRole(token);
-                    Long userId = jwtService.extractUserId(token);
-                    User fallbackUser = new User();
-                    fallbackUser.setId(userId != null ? userId : 1L);
-                    fallbackUser.setEmail(username);
-                    fallbackUser.setPassword("");
-                    fallbackUser.setActive(true);
-                    com.company.hrms.entity.Role role = new com.company.hrms.entity.Role();
-                    try {
-                        role.setName(com.company.hrms.entity.RoleName.valueOf(roleStr != null ? roleStr.toUpperCase() : "EMPLOYEE"));
-                    } catch (Exception ex) {
-                        role.setName(com.company.hrms.entity.RoleName.EMPLOYEE);
-                    }
-                    fallbackUser.setRole(role);
-                    userDetails = new CustomUserDetails(fallbackUser);
+                    // Do not authorize from JWT claims if current user/permission data cannot be read.
+                    // That would keep deactivated users and revoked permissions active during a DB failure.
+                    SecurityContextHolder.clearContext();
+                    filterChain.doFilter(request, response);
+                    return;
                 }
 
-                if (jwtService.isTokenValid(token, userDetails.getUsername())) {
-
-                    // Extract permissions claim from JWT and combine with user authorities
-                    List<String> jwtPermissions = jwtService.extractPermissions(token);
-                    Set<GrantedAuthority> authorities = new HashSet<>(userDetails.getAuthorities());
-
-                    if (jwtPermissions != null) {
-                        for (String perm : jwtPermissions) {
-                            if (StringUtils.hasText(perm)) {
-                                authorities.add(new SimpleGrantedAuthority(perm));
-                            }
-                        }
-                    }
+                if (userDetails.isEnabled() && jwtService.isTokenValid(token, userDetails.getUsername())) {
 
                     UsernamePasswordAuthenticationToken authentication =
                             new UsernamePasswordAuthenticationToken(
-                                    userDetails,
-                                    null,
-                                    authorities
+                                     userDetails,
+                                     null,
+                                     userDetails.getAuthorities()
                             );
 
                     authentication.setDetails(
